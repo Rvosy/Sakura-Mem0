@@ -249,6 +249,10 @@ class MemoryCurator:
             # 每个 chunk 整理前重新拉取全量记忆，确保前一段写入的记忆能被后一段对照，避免重复。
             existing = self._load_existing_memories()
             check_cancelled(cancel_checker)
+            # 分块已过滤无效消息。编号只在本批次有效，不把真实 Timeline ID 交给模型。
+            refs = {str(i): entry.entry_id for i, entry in enumerate(chunk, 1) if entry.entry_id}
+            for i, message in enumerate(dialog_entries, 1):
+                message["ref"] = str(i)
             operations = self._extract_operations(
                 dialog_entries,
                 existing,
@@ -271,6 +275,7 @@ class MemoryCurator:
             counts = self._apply_operations(
                 operations,
                 existing,
+                refs=refs,
                 source_entry_ids=source_entry_ids,
             )
             created += counts["created"]
@@ -391,6 +396,7 @@ class MemoryCurator:
         existing: list[dict[str, Any]],
         *,
         source_entry_ids: list[str],
+        refs: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """把整理操作写回记忆库；策略性忽略成功，backend 写失败则整批失败。"""
 
@@ -418,6 +424,10 @@ class MemoryCurator:
             confidence = _bounded_float(operation.get("confidence"), DEFAULT_MEMORY_CONFIDENCE)
             importance = _bounded_float(operation.get("importance"), DEFAULT_MEMORY_IMPORTANCE)
             if action in {"add", "update"}:
+                sources = {
+                    "source_entry_ids": source_entry_ids,
+                    "evidence_entry_ids": _resolve_refs(operation.get("source_refs"), refs or {}),
+                }
                 if confidence < MIN_AUTO_WRITE_CONFIDENCE:
                     log_event(
                         "Memory",
@@ -481,7 +491,7 @@ class MemoryCurator:
                                     "importance": importance,
                                     "confidence": confidence,
                                     "source": "self_curation",
-                                    "source_entry_ids": source_entry_ids,
+                                    **sources,
                                 },
                                 allow_sensitive=True,
                             )
@@ -500,7 +510,7 @@ class MemoryCurator:
                             "importance": importance,
                             "confidence": confidence,
                             "source": "self_curation",
-                            "source_entry_ids": source_entry_ids,
+                            **sources,
                         },
                         allow_sensitive=True,
                     )
@@ -525,7 +535,7 @@ class MemoryCurator:
                             "importance": importance,
                             "confidence": confidence,
                             "source": "self_curation",
-                            "source_entry_ids": source_entry_ids,
+                            **sources,
                         },
                         allow_sensitive=True,
                     )
@@ -602,6 +612,15 @@ def _chunk_entries_for_curation(entries: list[ChatHistoryEntry]) -> list[list[Ch
     return chunks
 
 
+def _resolve_refs(values: object, refs: dict[str, str]) -> list[str]:
+    """只接受本批次的引用；引用不完整时降级为批次来源。"""
+    if not isinstance(values, list) or not values or len(values) > MAX_CURATION_CHUNK_MESSAGES:
+        return []
+    if any(type(value) not in (int, str) or str(value) not in refs for value in values):
+        return []
+    return list(dict.fromkeys(refs[str(value)] for value in values))
+
+
 def _entry_for_model(entry: ChatHistoryEntry) -> dict[str, str] | None:
     if entry.role not in {"user", "assistant", "observation"}:
         return None
@@ -669,10 +688,11 @@ _SELF_CURATION_TASK_PROMPT = (
     "不要记录密码、token、密钥、证件号、银行卡等敏感信息。\n"
     "所有记忆内容必须使用简体中文。用户事实用中性、可核验的措辞；共同记忆可以使用「我」，"
     "但必须写清双方实际发生的互动，不得虚构参与、回应、情感或关系称谓。\n\n"
+    "每条 add 和 update 的 source_refs 只列直接支持该操作的新对话 ref 编号，无法确定时用空数组。不要把角色的推测当作用户原话。\n"
     "必须只返回严格 JSON，格式如下：\n"
     "{\"operations\":[\n"
-    "  {\"op\":\"add\",\"layer\":\"semantic\",\"category\":\"preference\",\"importance\":0.6,\"confidence\":0.8,\"reason\":\"为什么值得记住\",\"content\":\"要新增的记忆内容\"},\n"
-    "  {\"op\":\"update\",\"id\":\"已有记忆的id\",\"layer\":\"procedural\",\"category\":\"workflow\",\"importance\":0.7,\"confidence\":0.9,\"reason\":\"为什么需要更新\",\"content\":\"更新后的完整记忆内容\"},\n"
+    "  {\"op\":\"add\",\"source_refs\":[\"1\"],\"layer\":\"semantic\",\"category\":\"preference\",\"importance\":0.6,\"confidence\":0.8,\"reason\":\"为什么值得记住\",\"content\":\"要新增的记忆内容\"},\n"
+    "  {\"op\":\"update\",\"source_refs\":[\"2\"],\"id\":\"已有记忆的id\",\"layer\":\"procedural\",\"category\":\"workflow\",\"importance\":0.7,\"confidence\":0.9,\"reason\":\"为什么需要更新\",\"content\":\"更新后的完整记忆内容\"},\n"
     "  {\"op\":\"delete\",\"id\":\"已有记忆的id\",\"reason\":\"为什么删除\"}\n"
     "]}\n"
     "其中 update 和 delete 的 id 必须来自下面「已有记忆」列表里真实存在的 id，不要编造 id。"

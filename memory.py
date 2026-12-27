@@ -1088,6 +1088,8 @@ class MemoryStore:
         now = _now_iso()
         previous = profiles.get(self.scope_id) if isinstance(profiles.get(self.scope_id), dict) else {}
         previous_metadata = previous.get("metadata") if isinstance(previous, dict) else {}
+        if isinstance(previous_metadata, dict) and previous_metadata.get("evidence_version"):
+            previous_metadata = {**previous_metadata, "evidence_entry_ids": []}
         merged_metadata = {
             **(previous_metadata if isinstance(previous_metadata, dict) else {}),
             **(metadata or {}),
@@ -2534,6 +2536,11 @@ def _memory_metadata(
     )
     if source_entry_ids:
         metadata["source_entry_ids"] = source_entry_ids
+    # 批次来源用于重试去重。模型引用只描述本次写入，手工改写后不可沿用旧证据。
+    evidence = _merged_source_entry_ids(None, arguments.get("evidence_entry_ids"))
+    if evidence or existing_metadata.get("evidence_version") or "evidence_entry_ids" in arguments:
+        metadata["evidence_version"] = 1
+        metadata["evidence_entry_ids"] = [item for item in evidence if item in source_entry_ids]
     for key in ("source_turn_id", "created_in_turn_id"):
         value = _optional_text(arguments, key)
         if value:
