@@ -14,6 +14,10 @@
 
 更新保留已有设置、资源和启停选择，操作方法见 [Sakura 插件升级指南](https://github.com/Rvosy/Sakura/blob/main/docs/guide/plugins.md#更新与修复)。
 
+## 自动整理的来源记录
+
+自动整理保留整批对话的 `source_entry_ids` 用于重试去重。新增或更新记忆时，插件还会将整理模型为该条操作选出的消息编号映射为 `evidence_entry_ids`（`evidence_version: 1`）。这组引用只对应本次整理，可能遗漏或误选消息。缺少引用、编号无效或手工改写时，引用列表为空。旧记忆无需迁移。
+
 ## 开源说明
 
 插件沿用 Sakura 的 MIT 许可；第三方代码、依赖与模型遵循各自许可。
